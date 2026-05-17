@@ -298,8 +298,8 @@ function makeRagdoll(x, y, color, name) {
 
   const parts = [head, torso, upperArmL, lowerArmL, upperArmR, lowerArmR, upperLegL, lowerLegL, upperLegR, lowerLegR];
 
-  // Constraints. Stiff joints with small damping = "active ragdoll".
-  const stiff = 0.9, damp = 0.2;
+  // Constraints. Moderately stiff joints with damping = "active ragdoll".
+  const stiff = 0.7, damp = 0.15;
   const C = (a, b, pa, pb, s = stiff) => Matter.Constraint.create({ bodyA: a, bodyB: b, pointA: pa, pointB: pb, stiffness: s, damping: damp, length: 0 });
 
   const constraints = [
@@ -425,23 +425,23 @@ function controlRagdoll(r, input) {
   // strong spring back to vertical
   Matter.Body.setAngularVelocity(r.torso, r.torso.angularVelocity - tiltErr * 0.18 - r.torso.angularVelocity * 0.18);
 
-  // Move: apply horizontal force to torso & legs
+  // Move: directly nudge torso & legs toward desiredVx (velocity-based, not force-based,
+  // because Matter forces at this scale are explosive).
   const targetVx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  const desiredVx = targetVx * (input.down ? 1.6 : 4.0);
-  // Apply force on torso to reach desiredVx
+  const desiredVx = targetVx * (input.down ? 1.6 : 3.5);
   const cur = r.torso.velocity.x;
   const dv = desiredVx - cur;
-  const mass = r.torso.mass;
-  Matter.Body.applyForce(r.torso, r.torso.position, { x: dv * mass * 0.06, y: 0 });
-  // Drag along feet to give grounded movement feel
-  if (r.onGround) {
-    Matter.Body.applyForce(r.lowerLegL, r.lowerLegL.position, { x: dv * r.lowerLegL.mass * 0.04, y: 0 });
-    Matter.Body.applyForce(r.lowerLegR, r.lowerLegR.position, { x: dv * r.lowerLegR.mass * 0.04, y: 0 });
+  const accel = r.onGround ? 0.35 : 0.12; // air control weaker
+  const newVx = cur + dv * accel;
+  // Move whole ragdoll horizontally by setting same vx delta on every part
+  const deltaVx = newVx - cur;
+  for (const p of r.parts) {
+    Matter.Body.setVelocity(p, { x: p.velocity.x + deltaVx, y: p.velocity.y });
   }
 
   // Jump (edge-trigger)
   if (input.up && r.onGround && !r.jumpHeld) {
-    const jv = -8.5;
+    const jv = -9.5;
     for (const p of r.parts) {
       Matter.Body.setVelocity(p, { x: p.velocity.x, y: p.velocity.y + jv });
     }
@@ -617,24 +617,50 @@ function drawScene() {
 }
 
 // ---------- Main loop ----------
+let lastError = '';
 function loop(t) {
   if (!lastTime) lastTime = t;
   const dt = Math.min(50, t - lastTime);
   lastTime = t;
 
-  if (running && !paused) {
-    accumulator += dt;
-    while (accumulator >= FIXED_DT) {
-      // apply controllers BEFORE step so forces affect this tick
-      if (p1) controlRagdoll(p1, getInput(p1));
-      if (p2) controlRagdoll(p2, getInput(p2));
-      Matter.Engine.update(engine, FIXED_DT);
-      accumulator -= FIXED_DT;
+  try {
+    if (running && !paused) {
+      accumulator += dt;
+      let safety = 5;
+      while (accumulator >= FIXED_DT && safety-- > 0) {
+        if (p1) controlRagdoll(p1, getInput(p1));
+        if (p2) controlRagdoll(p2, getInput(p2));
+        Matter.Engine.update(engine, FIXED_DT);
+        accumulator -= FIXED_DT;
+      }
+      // Recover from physics blow-ups: clamp positions & reset velocities
+      for (const r of [p1, p2]) {
+        if (!r) continue;
+        for (const p of r.parts) {
+          if (!isFinite(p.position.x) || !isFinite(p.position.y) ||
+              p.position.y > H + 200 || p.position.y < -300 ||
+              p.position.x < -300 || p.position.x > W + 300) {
+            Matter.Body.setPosition(p, { x: r === p1 ? 220 : 800, y: GROUND_Y - 80 });
+            Matter.Body.setVelocity(p, { x: 0, y: 0 });
+            Matter.Body.setAngularVelocity(p, 0);
+          }
+        }
+      }
+      updateHud();
     }
-    updateHud();
+    drawScene();
+  } catch (e) {
+    lastError = String(e && e.message || e);
+    console.error(e);
   }
 
-  drawScene();
+  if (lastError) {
+    ctx.fillStyle = 'rgba(180,0,0,0.85)';
+    ctx.fillRect(0, 0, W, 30);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText('JS error: ' + lastError, 8, 20);
+  }
 
   if (paused && running) {
     ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0,0,W,H);
