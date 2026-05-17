@@ -388,12 +388,17 @@ function poseTargets(r, input) {
 }
 
 function detectGround(r) {
-  // Check if either lower leg has contact velocity ~0 and is near ground line
+  // Foot is "on ground" if its bottom edge is within a few px of the floor line.
+  // We check ANY part too (so if stickman lies on its butt, still counts as on ground).
   const ground = GROUND_Y;
-  const ll = r.lowerLegL.position, lr = r.lowerLegR.position;
-  const nearL = (ll.y > ground - 6) && Math.abs(r.lowerLegL.velocity.y) < 1.2;
-  const nearR = (lr.y > ground - 6) && Math.abs(r.lowerLegR.velocity.y) < 1.2;
-  return nearL || nearR;
+  const sz = r.sizes;
+  const footL_y = r.lowerLegL.position.y + sz.LEG_H/2;
+  const footR_y = r.lowerLegR.position.y + sz.LEG_H/2;
+  const feetOn = footL_y > ground - 4 || footR_y > ground - 4;
+  // Anything else touching ground (butt sit) — torso bottom near floor
+  const torsoBottom = r.torso.position.y + sz.TORSO_H/2;
+  const butt = torsoBottom > ground - 8;
+  return feetOn || butt;
 }
 
 function controlRagdoll(r, input) {
@@ -405,46 +410,74 @@ function controlRagdoll(r, input) {
   if (input.left)  r.facing = -1;
   if (input.right) r.facing = 1;
 
-  // Pose: spring each body to target angle (only when not stunned)
+  // ---- Pose targeting ----
   const t = poseTargets(r, input);
-  // mirror by facing
   const f = r.facing;
-  springAngle(r.torso, t.torso * f, 0.06, 0.4);
-  springAngle(r.head,  t.head * f,  0.05, 0.4);
-  springAngle(r.upperArmL, t.upperArmL * f, 0.04, 0.3);
-  springAngle(r.lowerArmL, t.lowerArmL * f, 0.04, 0.3);
-  springAngle(r.upperArmR, t.upperArmR * f, 0.04, 0.3);
-  springAngle(r.lowerArmR, t.lowerArmR * f, 0.04, 0.3);
-  springAngle(r.upperLegL, t.upperLegL * f, 0.05, 0.3);
-  springAngle(r.lowerLegL, t.lowerLegL * f, 0.05, 0.3);
-  springAngle(r.upperLegR, t.upperLegR * f, 0.05, 0.3);
-  springAngle(r.lowerLegR, t.lowerLegR * f, 0.05, 0.3);
 
-  // Balance: keep torso upright vs gravity
+  // Torso: very strong spring to upright (this is the BIGGEST factor in standing)
+  springAngle(r.torso, t.torso * f, 0.22, 0.5);
+  springAngle(r.head,  t.head * f,  0.15, 0.5);
+
+  // Arms: light spring (looks more natural)
+  springAngle(r.upperArmL, t.upperArmL * f, 0.06, 0.3);
+  springAngle(r.lowerArmL, t.lowerArmL * f, 0.06, 0.3);
+  springAngle(r.upperArmR, t.upperArmR * f, 0.06, 0.3);
+  springAngle(r.lowerArmR, t.lowerArmR * f, 0.06, 0.3);
+
+  // Legs: STRONG spring to vertical (target 0) when on ground — this keeps stickman standing.
+  // Walk-cycle swings happen on top of that when moving.
+  const legK = r.onGround ? 0.30 : 0.12;
+  const legD = 0.4;
+  springAngle(r.upperLegL, t.upperLegL * f, legK, legD);
+  springAngle(r.lowerLegL, t.lowerLegL * f, legK, legD);
+  springAngle(r.upperLegR, t.upperLegR * f, legK, legD);
+  springAngle(r.lowerLegR, t.lowerLegR * f, legK, legD);
+
+  // ---- RIDE-HEIGHT SUSPENSION ----
+  // While any part of the ragdoll is near the ground, push the torso up to a target height.
+  // This is what makes the stickman "stand" instead of collapsing on its butt.
+  // Mimics SDS-style "capsule character with active legs" feel.
+  if (r.onGround && !input.down) {
+    const targetTorsoY = GROUND_Y - 56; // torso center ~56 px above ground -> head at ~110
+    const dy = r.torso.position.y - targetTorsoY;
+    // Only pull UP, never push down. If torso is already higher (jumping), no force.
+    if (dy > -2) {
+      const k = 0.08, dmp = 0.30;
+      const vy = r.torso.velocity.y;
+      const ay = -dy * k - vy * dmp;
+      // distribute correction across torso + head + upper legs (the "hip" region)
+      const lift = ay;
+      Matter.Body.setVelocity(r.torso, { x: r.torso.velocity.x, y: vy + lift });
+      Matter.Body.setVelocity(r.head,  { x: r.head.velocity.x,  y: r.head.velocity.y + lift * 0.7 });
+      Matter.Body.setVelocity(r.upperArmL, { x: r.upperArmL.velocity.x, y: r.upperArmL.velocity.y + lift * 0.6 });
+      Matter.Body.setVelocity(r.upperArmR, { x: r.upperArmR.velocity.x, y: r.upperArmR.velocity.y + lift * 0.6 });
+      Matter.Body.setVelocity(r.upperLegL, { x: r.upperLegL.velocity.x, y: r.upperLegL.velocity.y + lift * 0.4 });
+      Matter.Body.setVelocity(r.upperLegR, { x: r.upperLegR.velocity.x, y: r.upperLegR.velocity.y + lift * 0.4 });
+    }
+  }
+
+  // ---- Balance: keep torso angle upright (especially while standing) ----
   const tiltErr = r.torso.angle;
-  // strong spring back to vertical
-  Matter.Body.setAngularVelocity(r.torso, r.torso.angularVelocity - tiltErr * 0.18 - r.torso.angularVelocity * 0.18);
+  Matter.Body.setAngularVelocity(r.torso, r.torso.angularVelocity - tiltErr * 0.30 - r.torso.angularVelocity * 0.25);
 
-  // Move: directly nudge torso & legs toward desiredVx (velocity-based, not force-based,
-  // because Matter forces at this scale are explosive).
+  // ---- Horizontal movement ----
   const targetVx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-  const desiredVx = targetVx * (input.down ? 1.6 : 3.5);
+  const desiredVx = targetVx * (input.down ? 1.6 : 4.0);
   const cur = r.torso.velocity.x;
   const dv = desiredVx - cur;
-  const accel = r.onGround ? 0.35 : 0.12; // air control weaker
-  const newVx = cur + dv * accel;
-  // Move whole ragdoll horizontally by setting same vx delta on every part
-  const deltaVx = newVx - cur;
+  const accel = r.onGround ? 0.35 : 0.12;
+  const deltaVx = dv * accel;
   for (const p of r.parts) {
     Matter.Body.setVelocity(p, { x: p.velocity.x + deltaVx, y: p.velocity.y });
   }
 
-  // Jump (edge-trigger)
+  // ---- Jump (edge-trigger) ----
   if (input.up && r.onGround && !r.jumpHeld) {
-    const jv = -9.5;
+    const jv = -10;
     for (const p of r.parts) {
       Matter.Body.setVelocity(p, { x: p.velocity.x, y: p.velocity.y + jv });
     }
+    r.onGround = false;
   }
   r.jumpHeld = input.up;
 }
@@ -467,15 +500,20 @@ function getInput(r) {
       down:  !!keys['ArrowDown'],
     };
   }
-  // AI placeholder: wander
+  // AI placeholder: chase the opponent so it's clearly doing something
+  const opp = (r === p1) ? p2 : p1;
   if (r.ai.changeCd <= 0) {
-    r.ai.dir = Math.random() < 0.4 ? 0 : (Math.random() < 0.5 ? -1 : 1);
-    r.ai.changeCd = 30 + (Math.random() * 60) | 0;
+    r.ai.changeCd = 20 + (Math.random() * 40) | 0;
   } else r.ai.changeCd--;
+  let dir = 0;
+  if (opp) {
+    const dx = opp.torso.position.x - r.torso.position.x;
+    if (Math.abs(dx) > 60) dir = dx > 0 ? 1 : -1;
+  }
   let jump = false;
-  if (r.ai.jumpCd <= 0 && Math.random() < 0.02 && r.onGround) { jump = true; r.ai.jumpCd = 50; }
+  if (r.ai.jumpCd <= 0 && Math.random() < 0.015 && r.onGround) { jump = true; r.ai.jumpCd = 60; }
   else r.ai.jumpCd--;
-  return { left: r.ai.dir === -1, right: r.ai.dir === 1, up: jump, down: false };
+  return { left: dir === -1, right: dir === 1, up: jump, down: false };
 }
 
 // ---------- Round / match ----------
