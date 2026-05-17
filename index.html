@@ -3,7 +3,21 @@
 <head>
 <meta charset="UTF-8" />
 <title>Stickman Duel</title>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module">
+  (async () => {
+    try {
+      const m = await import('https://esm.sh/trystero@0.20.0/torrent');
+      window.TrysteroJoin = m.joinRoom;
+      window.TrysteroSelfId = m.selfId;
+      window.TrysteroReady = true;
+      window.dispatchEvent(new Event('trystero-ready'));
+    } catch (e) {
+      console.error('Trystero load failed:', e);
+      window.TrysteroError = String(e && e.message || e);
+      try { document.getElementById('netError').textContent = 'Не удалось загрузить сетевую библиотеку'; } catch(_){}
+    }
+  })();
+</script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: #1a1a22; color: #eee; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
@@ -418,83 +432,100 @@ function getNick() {
   localStorage.setItem('stickman_nick', n);
   return n;
 }
+function ensureNet() {
+  if (window.TrysteroReady) return true;
+  if (window.TrysteroError) {
+    document.getElementById('netError').textContent = 'Сеть не загружена: ' + window.TrysteroError;
+  } else {
+    document.getElementById('netError').textContent = 'Сетевая библиотека ещё загружается, пробуй через 1-2 секунды';
+  }
+  return false;
+}
 function hostRoom() {
-  if (typeof Peer === 'undefined') { document.getElementById('netError').textContent = 'Ошибка: PeerJS не загружен'; return; }
+  if (!ensureNet()) return;
   const nick = getNick();
   const code = shortRoomId();
-  const peerId = ROOM_PREFIX + code;
-  setStatus('Подключение...');
+  setStatus('Создание комнаты...');
   document.getElementById('netError').textContent = '';
-  const peer = new Peer(peerId, { debug: 0 });
-  net = { role:'host', peer, conns:[], code, nick, players:[], remoteInput:null };
-  peer.on('open', () => {
-    setStatus('Хост · ID: ' + code);
-    net.players = [{ id: peer.id, nick, slot:1, isHost:true }];
-    document.getElementById('roomCode').textContent = code;
-    document.getElementById('onlineMenu').classList.remove('on');
-    document.getElementById('lobby').classList.add('on');
-    document.getElementById('startMatchBtn').style.display = 'inline-block';
-    document.getElementById('chatBox').innerHTML = '';
-    addChatLine(null, 'Комната ' + code + ' создана. Поделись ID.', true);
+  let room;
+  try { room = window.TrysteroJoin({ appId: 'stickman1-duel' }, code); }
+  catch (e) { document.getElementById('netError').textContent = 'Ошибка: ' + (e.message || e); return; }
+  const [sendMsg, getMsg] = room.makeAction('m');
+  net = {
+    role:'host', room, code, nick,
+    selfId: window.TrysteroSelfId, send: sendMsg,
+    players: [{ id: window.TrysteroSelfId, nick, slot:1, isHost:true }],
+    remoteInput: null,
+  };
+  setStatus('Хост · ID: ' + code);
+  document.getElementById('roomCode').textContent = code;
+  document.getElementById('onlineMenu').classList.remove('on');
+  document.getElementById('lobby').classList.add('on');
+  document.getElementById('startMatchBtn').style.display = 'inline-block';
+  document.getElementById('chatBox').innerHTML = '';
+  addChatLine(null, 'Комната ' + code + ' создана. Поделись ID.', true);
+  renderPlayerList();
+  room.onPeerJoin(peerId => {
+    if (!net || net.role !== 'host') return;
+    if (net.players.length >= 10) { try { sendMsg({ t:'kick', reason:'full' }, peerId); } catch(e){} return; }
+    const slot2Taken = net.players.some(p => p.slot === 2);
+    const slot = slot2Taken ? 'spec' : 2;
+    net.players.push({ id: peerId, nick:'Игрок', slot, isHost:false });
     renderPlayerList();
+    broadcastLobby();
   });
-  peer.on('connection', conn => {
-    if (!net || net.players.length >= 10) {
-      conn.on('open', () => { try { conn.send({ t:'kick', reason:'full' }); } catch(e){} setTimeout(()=>{try{conn.close();}catch(e){}}, 200); });
-      return;
-    }
-    conn.on('open', () => {
-      if (!net) return;
-      const slot2Taken = net.players.some(p => p.slot === 2);
-      const slot = slot2Taken ? 'spec' : 2;
-      const player = { id: conn.peer, nick:'Игрок', slot, isHost:false, conn };
-      net.players.push(player);
-      net.conns.push(conn);
-    });
-    conn.on('data', d => onHostData(conn, d));
-    conn.on('close', () => removeClient(conn));
-    conn.on('error', () => removeClient(conn));
-  });
-  peer.on('error', e => {
-    document.getElementById('netError').textContent = 'Ошибка: ' + (e && e.type || e);
-    setStatus('');
-  });
+  room.onPeerLeave(peerId => removeClient(peerId));
+  getMsg((d, peerId) => onHostData(peerId, d));
 }
 function joinRoom() {
-  if (typeof Peer === 'undefined') { document.getElementById('netError').textContent = 'Ошибка: PeerJS не загружен'; return; }
+  if (!ensureNet()) return;
   const code = (document.getElementById('roomInput').value || '').toUpperCase().trim().slice(0,6);
   if (!code) { document.getElementById('netError').textContent = 'Введи ID комнаты'; return; }
   const nick = getNick();
   document.getElementById('netError').textContent = '';
-  setStatus('Подключение...');
-  const peer = new Peer(undefined, { debug: 0 });
-  net = { role:'client', peer, conn:null, code, nick, players:[] };
-  peer.on('open', () => {
-    const conn = peer.connect(ROOM_PREFIX + code, { reliable:true });
+  setStatus('Подключение P2P (может занять 10-15 сек)...');
+  let room;
+  try { room = window.TrysteroJoin({ appId: 'stickman1-duel' }, code); }
+  catch (e) { document.getElementById('netError').textContent = 'Ошибка: ' + (e.message || e); return; }
+  const [sendMsg, getMsg] = room.makeAction('m');
+  net = {
+    role:'client', room, code, nick,
+    selfId: window.TrysteroSelfId, send: sendMsg,
+    players: [], hostPeerId: null, helloSent: false,
+  };
+  document.getElementById('onlineMenu').classList.remove('on');
+  document.getElementById('lobby').classList.add('on');
+  document.getElementById('startMatchBtn').style.display = 'none';
+  document.getElementById('roomCode').textContent = code;
+  document.getElementById('chatBox').innerHTML = '';
+  addChatLine(null, 'Поиск комнаты ' + code + '... (до 15 сек)', true);
+  renderPlayerList();
+  let foundPeer = false;
+  room.onPeerJoin(peerId => {
+    if (!net || net.role !== 'client') return;
+    foundPeer = true;
+    if (!net.hostPeerId) net.hostPeerId = peerId;
+    if (!net.helloSent) {
+      try { sendMsg({ t:'hello', nick: net.nick }, peerId); } catch(e) {}
+      net.helloSent = true;
+    }
+    setStatus('В лобби ' + code);
+    addChatLine(null, 'Подключён к хосту', true);
+  });
+  room.onPeerLeave(peerId => {
     if (!net) return;
-    net.conn = conn;
-    conn.on('open', () => {
-      setStatus('В лобби ' + code);
-      try { conn.send({ t:'hello', nick }); } catch(e) {}
-      document.getElementById('onlineMenu').classList.remove('on');
-      document.getElementById('lobby').classList.add('on');
-      document.getElementById('startMatchBtn').style.display = 'none';
-      document.getElementById('roomCode').textContent = code;
-      document.getElementById('chatBox').innerHTML = '';
-    });
-    conn.on('data', d => onClientData(d));
-    conn.on('close', () => { setStatus(''); leaveLobby(); });
-    conn.on('error', () => { document.getElementById('netError').textContent = 'Не удалось подключиться'; });
+    if (peerId === net.hostPeerId) { addChatLine(null, 'Хост вышел', true); leaveLobby(); }
   });
-  peer.on('error', e => {
-    const msg = (e && e.type === 'peer-unavailable') ? 'Комната не найдена' : ('Ошибка: ' + (e && e.type || 'unknown'));
-    document.getElementById('netError').textContent = msg;
-    setStatus('');
-  });
+  getMsg((d, peerId) => onClientData(d));
+  setTimeout(() => {
+    if (!net || foundPeer) return;
+    document.getElementById('netError').textContent = 'Никого в комнате ' + code + '. Проверь ID или попробуй ещё раз.';
+    leaveLobby();
+  }, 18000);
 }
-function onHostData(conn, d) {
+function onHostData(peerId, d) {
   if (!net || net.role !== 'host' || !d || !d.t) return;
-  const p = net.players.find(x => x.id === conn.peer);
+  const p = net.players.find(x => x.id === peerId);
   if (!p) return;
   if (d.t === 'hello') {
     p.nick = String(d.nick || 'Игрок').slice(0,16);
@@ -537,9 +568,9 @@ function onClientData(d) {
     endScreen.style.display = 'flex';
   }
 }
-function removeClient(conn) {
+function removeClient(peerId) {
   if (!net || net.role !== 'host') return;
-  const idx = net.players.findIndex(p => p.id === conn.peer);
+  const idx = net.players.findIndex(p => p.id === peerId);
   if (idx >= 0) {
     const p = net.players[idx];
     net.players.splice(idx, 1);
@@ -553,11 +584,10 @@ function removeClient(conn) {
     broadcastLobby();
     renderPlayerList();
   }
-  net.conns = net.conns.filter(c => c !== conn);
 }
 function hostBroadcast(msg) {
-  if (!net || net.role !== 'host') return;
-  for (const c of net.conns) { try { c.send(msg); } catch(e) {} }
+  if (!net || !net.send) return;
+  try { net.send(msg); } catch(e) {}
 }
 function broadcastSys(msg) { hostBroadcast({ t:'sys', msg }); }
 function broadcastLobby() {
@@ -593,12 +623,12 @@ function sendChat() {
   if (!msg || !net) return;
   inp.value = '';
   if (net.role === 'host') { addChatLine(net.nick, msg); hostBroadcast({ t:'chat', from: net.nick, msg }); }
-  else if (net.conn) { addChatLine(net.nick, msg); try { net.conn.send({ t:'chat', msg }); } catch(e) {} }
+  else if (net.send) { addChatLine(net.nick, msg); try { net.send({ t:'chat', msg }); } catch(e) {} }
 }
 function leaveLobby() {
   if (net) {
-    if (net.role === 'host') hostBroadcast({ t:'kick', reason:'host_left' });
-    if (net.peer) { try { net.peer.destroy(); } catch(e) {} }
+    if (net.role === 'host' && net.send) { try { net.send({ t:'kick', reason:'host_left' }); } catch(e) {} }
+    if (net.room) { try { net.room.leave(); } catch(e) {} }
   }
   net = null;
   document.getElementById('lobby').classList.remove('on');
@@ -637,7 +667,7 @@ function enterOnlineGame(role) {
   }
 }
 function netClientTick() {
-  if (!net || net.role !== 'client' || !net.conn || !net.conn.open) return;
+  if (!net || net.role !== 'client' || !net.send || !net.hostPeerId) return;
   const k = {
     left: !!(keys['KeyA'] || keys['ArrowLeft']),
     right: !!(keys['KeyD'] || keys['ArrowRight']),
@@ -646,11 +676,13 @@ function netClientTick() {
     attack: !!(keys['KeyF'] || keys['Slash']),
     grenade: !!(keys['KeyG'] || keys['Period']),
   };
-  try { net.conn.send({ t:'input', keys: k }); } catch(e) {}
+  try { net.send({ t:'input', keys: k }, net.hostPeerId); } catch(e) {}
 }
 let snapTick = 0;
 function netHostTick() {
-  if (!net || net.role !== 'host' || net.conns.length === 0) return;
+  if (!net || net.role !== 'host' || !net.room) return;
+  const peers = net.room.getPeers();
+  if (!peers || Object.keys(peers).length === 0) return;
   snapTick++;
   if (snapTick % 2 !== 0) return;
   hostBroadcast({ t:'snap', s: serializeState() });
