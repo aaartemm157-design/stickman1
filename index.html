@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <title>Stickman Duel</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: #1a1a22; color: #eee; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; }
@@ -54,9 +55,35 @@
   #roundBanner.on { display: block; animation: bannerIn .4s ease-out; }
   @keyframes bannerIn { from { transform: translate(-50%, -20px) scale(.7); opacity: 0; } to { transform: translateX(-50%) scale(1); opacity: 1; } }
 
+  /* Online overlays */
+  #onlineMenu, #lobby { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,0.85); border-radius: 8px; z-index: 6; padding: 20px; }
+  #onlineMenu.on, #lobby.on { display: flex; }
+  #onlineMenu h2, #lobby h2 { color:#ffeb70; font-size: 32px; margin-bottom: 12px; letter-spacing:2px; text-shadow: 0 3px 0 #b27800; }
+  #onlineMenu input, #lobby input { padding: 10px 14px; border-radius: 6px; border: 2px solid #444; background:#222; color:#fff; font-size:16px; margin: 6px; width: 280px; outline: none; }
+  #onlineMenu input:focus, #lobby input:focus { border-color:#ffcb3d; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap: wrap; justify-content:center; }
+  #lobby { background: rgba(0,0,0,0.92); }
+  #lobbyTitle { font-size:14px; opacity:.8; margin-bottom: 14px; font-family: monospace; }
+  #lobbyTitle b { color:#ffeb70; font-size:18px; letter-spacing: 3px; }
+  #playerList { width: 320px; max-height: 220px; overflow-y: auto; background:#1a1a22; border:2px solid #333; border-radius:6px; margin-bottom: 10px; }
+  #playerList .row-p { padding: 6px 12px; border-bottom: 1px solid #2a2a32; display:flex; justify-content:space-between; font-size:14px; }
+  #playerList .row-p:last-child { border:0; }
+  #playerList .slot { font-weight:700; color:#ffcb3d; font-size:12px; }
+  #playerList .slot.spec { color:#888; }
+  #chatBox { width: 320px; height: 130px; overflow-y: auto; background:#1a1a22; border:2px solid #333; border-radius:6px; padding:6px 10px; font-size:13px; line-height:1.5; margin-bottom: 6px; }
+  #chatBox .who { color:#ffcb3d; font-weight:700; }
+  #chatBox .sys { color:#7fdfff; font-style: italic; }
+  #chatInput { width: 320px; }
+  #lobbyButtons { display:flex; gap:8px; margin-top: 10px; flex-wrap:wrap; justify-content:center; }
+  .btn-sm { padding: 8px 16px; font-size: 14px; }
+  .btn-secondary { background:#444; color:#fff; box-shadow: 0 4px 0 #222; }
+  #netStatus { position: absolute; top: 8px; left: 50%; transform:translateX(-50%); font-size:12px; color:#7fdfff; z-index:7; pointer-events:none; opacity:.85; }
+  #copyHint { color:#7fdfff; font-size:13px; margin: 4px 0; opacity:.85; }
+
   @media (max-width: 1060px) {
     canvas { width: 100vw; height: auto; max-height: 100vh; }
     #wrap { width: 100vw; }
+    #playerList, #chatBox, #chatInput, #onlineMenu input { width: 90vw; max-width: 360px; }
   }
 </style>
 </head>
@@ -74,6 +101,7 @@
     <p>Дуэль с подбираемым оружием и разрушаемыми объектами</p>
     <button class="btn" data-mode="pvp">2 игрока</button>
     <button class="btn" data-mode="cpu">Против компьютера</button>
+    <button class="btn" id="onlineBtn">Онлайн</button>
     <div id="controls">
       <b>Игрок 1:</b> <kbd>A</kbd>/<kbd>D</kbd>, <kbd>W</kbd> прыжок, <kbd>S</kbd> блок, <kbd>F</kbd> атака, <kbd>G</kbd> граната<br/>
       <b>Игрок 2:</b> <kbd>←</kbd>/<kbd>→</kbd>, <kbd>↑</kbd> прыжок, <kbd>↓</kbd> блок, <kbd>/</kbd> атака, <kbd>.</kbd> граната<br/>
@@ -85,6 +113,35 @@
     <button class="btn" id="rematchBtn">Реванш</button>
     <button class="btn" id="menuBtn">В меню</button>
   </div>
+
+  <div id="onlineMenu">
+    <h2>ОНЛАЙН</h2>
+    <input id="nickInput" placeholder="Твой ник" maxlength="16" />
+    <div class="row">
+      <button class="btn" id="hostBtn">Создать комнату</button>
+    </div>
+    <div class="row">
+      <input id="roomInput" placeholder="ID комнаты (напр. AB12)" maxlength="6" style="text-transform:uppercase;" />
+      <button class="btn btn-sm" id="joinBtn">Присоединиться</button>
+    </div>
+    <div id="netError" style="color:#ff8a8a;font-size:13px;height:18px;margin-top:6px;"></div>
+    <button class="btn btn-secondary btn-sm" id="backOnlineBtn" style="margin-top:14px;">Назад</button>
+  </div>
+
+  <div id="lobby">
+    <h2>ЛОББИ</h2>
+    <div id="lobbyTitle">Комната: <b id="roomCode">----</b> · <span id="playerCount">0</span>/10</div>
+    <div id="copyHint">Поделись ID с другом, чтобы он присоединился</div>
+    <div id="playerList"></div>
+    <div id="chatBox"></div>
+    <input id="chatInput" placeholder="Сообщение (Enter)" maxlength="120" />
+    <div id="lobbyButtons">
+      <button class="btn btn-sm" id="startMatchBtn" style="display:none;">Начать матч</button>
+      <button class="btn btn-secondary btn-sm" id="leaveLobbyBtn">Покинуть</button>
+    </div>
+  </div>
+
+  <div id="netStatus"></div>
   <div id="touch">
     <div class="pad p1" id="padP1">
       <button class="tbtn left"  data-key="KeyA">◀</button>
@@ -266,13 +323,21 @@ function startGame(m) {
 
 function startRound() {
   const m = mode;
-  const themes = Object.keys(ARENA_THEMES);
-  arenaTheme = themes[Math.random()*themes.length | 0];
+  if (m !== 'online_host' && m !== 'online_client') {
+    const themes = Object.keys(ARENA_THEMES);
+    arenaTheme = themes[Math.random()*themes.length | 0];
+  }
   p1 = makePlayer({ x: 220, y: GROUND, facing: 1, color: '#1d1d1d', name: 'Игрок 1',
     keys: { left:'KeyA', right:'KeyD', up:'KeyW', down:'KeyS', attack:'KeyF', grenade:'KeyG' }});
   p2 = makePlayer({ x: 804, y: GROUND, facing: -1, color: '#5a1414', name: m==='cpu'?'Компьютер':'Игрок 2',
     ai: m === 'cpu',
     keys: { left:'ArrowLeft', right:'ArrowRight', up:'ArrowUp', down:'ArrowDown', attack:'Slash', grenade:'Period' }});
+  if (m === 'online_host' && typeof net !== 'undefined' && net) {
+    const slot2 = net.players.find(pp => pp.slot === 2);
+    p1.name = net.nick;
+    p2.name = slot2 ? slot2.nick : 'Гость';
+    p2.ai = false;
+  }
   n1.textContent = p1.name; n2.textContent = p2.name;
   drops = []; bullets = []; bombs = []; particles = []; popups = []; dropTimer = 80;
   airstrikeTimer = 480 + Math.random()*360 | 0; airstrikeMarker = null;
@@ -285,6 +350,7 @@ function startRound() {
 
 function goMenu() {
   running = false; gameOver = false; matchOver = false;
+  if (typeof net !== 'undefined' && net) { leaveLobby(); return; }
   menu.style.display = 'flex'; endScreen.style.display = 'none';
   document.getElementById('touch').classList.remove('on');
   if (roundBannerEl) roundBannerEl.classList.remove('on');
@@ -321,9 +387,330 @@ document.querySelectorAll('.tbtn').forEach(bindTouchBtn);
 // Prevent scroll bounce on game area
 document.getElementById('wrap').addEventListener('touchmove', e => e.preventDefault(), { passive:false });
 
-document.querySelectorAll('#menu .btn').forEach(b => b.addEventListener('click', () => startGame(b.dataset.mode)));
-document.getElementById('rematchBtn').addEventListener('click', () => startGame(mode));
+document.querySelectorAll('#menu .btn[data-mode]').forEach(b => b.addEventListener('click', () => startGame(b.dataset.mode)));
+document.getElementById('rematchBtn').addEventListener('click', () => {
+  if (mode === 'online_host' && net) { startOnlineMatch(); return; }
+  if (mode === 'online_client') { return; }
+  startGame(mode);
+});
 document.getElementById('menuBtn').addEventListener('click', goMenu);
+
+// ---------- ONLINE / PEERJS ----------
+let net = null;
+let netStatusEl;
+function setStatus(s) { if (!netStatusEl) netStatusEl = document.getElementById('netStatus'); netStatusEl.textContent = s || ''; }
+const ROOM_PREFIX = 'stickman1-duel-';
+function shortRoomId() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let s = ''; for (let i=0;i<4;i++) s += chars[Math.floor(Math.random()*chars.length)];
+  return s;
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function showOnlineMenu() {
+  document.getElementById('menu').style.display = 'none';
+  document.getElementById('onlineMenu').classList.add('on');
+  document.getElementById('netError').textContent = '';
+  document.getElementById('nickInput').value = localStorage.getItem('stickman_nick') || '';
+}
+function getNick() {
+  let n = (document.getElementById('nickInput').value || '').trim().slice(0,16);
+  if (!n) n = 'Игрок' + Math.floor(Math.random()*900+100);
+  localStorage.setItem('stickman_nick', n);
+  return n;
+}
+function hostRoom() {
+  if (typeof Peer === 'undefined') { document.getElementById('netError').textContent = 'Ошибка: PeerJS не загружен'; return; }
+  const nick = getNick();
+  const code = shortRoomId();
+  const peerId = ROOM_PREFIX + code;
+  setStatus('Подключение...');
+  document.getElementById('netError').textContent = '';
+  const peer = new Peer(peerId, { debug: 0 });
+  net = { role:'host', peer, conns:[], code, nick, players:[], remoteInput:null };
+  peer.on('open', () => {
+    setStatus('Хост · ID: ' + code);
+    net.players = [{ id: peer.id, nick, slot:1, isHost:true }];
+    document.getElementById('roomCode').textContent = code;
+    document.getElementById('onlineMenu').classList.remove('on');
+    document.getElementById('lobby').classList.add('on');
+    document.getElementById('startMatchBtn').style.display = 'inline-block';
+    document.getElementById('chatBox').innerHTML = '';
+    addChatLine(null, 'Комната ' + code + ' создана. Поделись ID.', true);
+    renderPlayerList();
+  });
+  peer.on('connection', conn => {
+    if (!net || net.players.length >= 10) {
+      conn.on('open', () => { try { conn.send({ t:'kick', reason:'full' }); } catch(e){} setTimeout(()=>{try{conn.close();}catch(e){}}, 200); });
+      return;
+    }
+    conn.on('open', () => {
+      if (!net) return;
+      const slot2Taken = net.players.some(p => p.slot === 2);
+      const slot = slot2Taken ? 'spec' : 2;
+      const player = { id: conn.peer, nick:'Игрок', slot, isHost:false, conn };
+      net.players.push(player);
+      net.conns.push(conn);
+    });
+    conn.on('data', d => onHostData(conn, d));
+    conn.on('close', () => removeClient(conn));
+    conn.on('error', () => removeClient(conn));
+  });
+  peer.on('error', e => {
+    document.getElementById('netError').textContent = 'Ошибка: ' + (e && e.type || e);
+    setStatus('');
+  });
+}
+function joinRoom() {
+  if (typeof Peer === 'undefined') { document.getElementById('netError').textContent = 'Ошибка: PeerJS не загружен'; return; }
+  const code = (document.getElementById('roomInput').value || '').toUpperCase().trim().slice(0,6);
+  if (!code) { document.getElementById('netError').textContent = 'Введи ID комнаты'; return; }
+  const nick = getNick();
+  document.getElementById('netError').textContent = '';
+  setStatus('Подключение...');
+  const peer = new Peer(undefined, { debug: 0 });
+  net = { role:'client', peer, conn:null, code, nick, players:[] };
+  peer.on('open', () => {
+    const conn = peer.connect(ROOM_PREFIX + code, { reliable:true });
+    if (!net) return;
+    net.conn = conn;
+    conn.on('open', () => {
+      setStatus('В лобби ' + code);
+      try { conn.send({ t:'hello', nick }); } catch(e) {}
+      document.getElementById('onlineMenu').classList.remove('on');
+      document.getElementById('lobby').classList.add('on');
+      document.getElementById('startMatchBtn').style.display = 'none';
+      document.getElementById('roomCode').textContent = code;
+      document.getElementById('chatBox').innerHTML = '';
+    });
+    conn.on('data', d => onClientData(d));
+    conn.on('close', () => { setStatus(''); leaveLobby(); });
+    conn.on('error', () => { document.getElementById('netError').textContent = 'Не удалось подключиться'; });
+  });
+  peer.on('error', e => {
+    const msg = (e && e.type === 'peer-unavailable') ? 'Комната не найдена' : ('Ошибка: ' + (e && e.type || 'unknown'));
+    document.getElementById('netError').textContent = msg;
+    setStatus('');
+  });
+}
+function onHostData(conn, d) {
+  if (!net || net.role !== 'host' || !d || !d.t) return;
+  const p = net.players.find(x => x.id === conn.peer);
+  if (!p) return;
+  if (d.t === 'hello') {
+    p.nick = String(d.nick || 'Игрок').slice(0,16);
+    addChatLine(null, p.nick + ' вошёл', true);
+    broadcastSys(p.nick + ' вошёл');
+    broadcastLobby();
+    renderPlayerList();
+  } else if (d.t === 'chat') {
+    const msg = String(d.msg || '').slice(0,120);
+    addChatLine(p.nick, msg);
+    hostBroadcast({ t:'chat', from: p.nick, msg });
+  } else if (d.t === 'input') {
+    if (p.slot === 2) net.remoteInput = d.keys;
+  }
+}
+function onClientData(d) {
+  if (!net || !d || !d.t) return;
+  if (d.t === 'lobby') {
+    net.players = d.players;
+    document.getElementById('roomCode').textContent = d.code || net.code;
+    renderPlayerList();
+  } else if (d.t === 'chat') {
+    addChatLine(d.from, d.msg);
+  } else if (d.t === 'sys') {
+    addChatLine(null, d.msg, true);
+  } else if (d.t === 'kick') {
+    document.getElementById('netError').textContent = d.reason === 'full' ? 'Комната заполнена' : 'Отключён хостом';
+    leaveLobby();
+  } else if (d.t === 'start') {
+    arenaTheme = d.theme || arenaTheme;
+    p1Wins = 0; p2Wins = 0; matchOver = false;
+    enterOnlineGame('client');
+  } else if (d.t === 'snap') {
+    applySnapshot(d.s);
+  } else if (d.t === 'banner') {
+    showRoundBanner(d.text);
+  } else if (d.t === 'matchEnd') {
+    matchOver = true; running = false; gameOver = true;
+    endText.textContent = d.text;
+    endScreen.style.display = 'flex';
+  }
+}
+function removeClient(conn) {
+  if (!net || net.role !== 'host') return;
+  const idx = net.players.findIndex(p => p.id === conn.peer);
+  if (idx >= 0) {
+    const p = net.players[idx];
+    net.players.splice(idx, 1);
+    addChatLine(null, p.nick + ' вышел', true);
+    broadcastSys(p.nick + ' вышел');
+    if (p.slot === 2) {
+      const next = net.players.find(x => x.slot === 'spec');
+      if (next) next.slot = 2;
+      net.remoteInput = null;
+    }
+    broadcastLobby();
+    renderPlayerList();
+  }
+  net.conns = net.conns.filter(c => c !== conn);
+}
+function hostBroadcast(msg) {
+  if (!net || net.role !== 'host') return;
+  for (const c of net.conns) { try { c.send(msg); } catch(e) {} }
+}
+function broadcastSys(msg) { hostBroadcast({ t:'sys', msg }); }
+function broadcastLobby() {
+  const players = net.players.map(p => ({ id:p.id, nick:p.nick, slot:p.slot, isHost:p.isHost }));
+  hostBroadcast({ t:'lobby', players, code: net.code });
+}
+function renderPlayerList() {
+  if (!net) return;
+  const el = document.getElementById('playerList'); el.innerHTML = '';
+  for (const p of net.players) {
+    const slotLbl = p.slot === 1 ? 'P1' : (p.slot === 2 ? 'P2' : 'зритель');
+    const cls = (p.slot === 'spec') ? 'slot spec' : 'slot';
+    const div = document.createElement('div'); div.className = 'row-p';
+    div.innerHTML = '<span>' + (p.isHost ? '👑 ' : '') + escapeHtml(p.nick) + '</span><span class="' + cls + '">' + slotLbl + '</span>';
+    el.appendChild(div);
+  }
+  document.getElementById('playerCount').textContent = net.players.length;
+}
+function addChatLine(from, msg, sys) {
+  const box = document.getElementById('chatBox');
+  const div = document.createElement('div');
+  if (sys) { div.className = 'sys'; div.textContent = '* ' + msg; }
+  else {
+    const w = document.createElement('span'); w.className = 'who'; w.textContent = from + ': ';
+    div.appendChild(w); div.appendChild(document.createTextNode(msg));
+  }
+  box.appendChild(div);
+  box.scrollTop = box.scrollHeight;
+}
+function sendChat() {
+  const inp = document.getElementById('chatInput');
+  const msg = (inp.value || '').trim().slice(0,120);
+  if (!msg || !net) return;
+  inp.value = '';
+  if (net.role === 'host') { addChatLine(net.nick, msg); hostBroadcast({ t:'chat', from: net.nick, msg }); }
+  else if (net.conn) { addChatLine(net.nick, msg); try { net.conn.send({ t:'chat', msg }); } catch(e) {} }
+}
+function leaveLobby() {
+  if (net) {
+    if (net.role === 'host') hostBroadcast({ t:'kick', reason:'host_left' });
+    if (net.peer) { try { net.peer.destroy(); } catch(e) {} }
+  }
+  net = null;
+  document.getElementById('lobby').classList.remove('on');
+  document.getElementById('onlineMenu').classList.remove('on');
+  document.getElementById('endScreen').style.display = 'none';
+  document.getElementById('menu').style.display = 'flex';
+  document.getElementById('touch').classList.remove('on');
+  running = false; gameOver = false; matchOver = false;
+  for (const k in keys) keys[k] = false;
+  setStatus('');
+}
+function startOnlineMatch() {
+  if (!net || net.role !== 'host') return;
+  const slot2 = net.players.find(p => p.slot === 2);
+  if (!slot2) { addChatLine(null, 'Нужен второй игрок (P2)', true); return; }
+  const themes = Object.keys(ARENA_THEMES);
+  arenaTheme = themes[Math.random()*themes.length | 0];
+  p1Wins = 0; p2Wins = 0; matchOver = false;
+  hostBroadcast({ t:'start', theme: arenaTheme });
+  enterOnlineGame('host');
+}
+function enterOnlineGame(role) {
+  document.getElementById('lobby').classList.remove('on');
+  document.getElementById('endScreen').style.display = 'none';
+  if (role === 'host') {
+    startGame('online_host');
+  } else {
+    mode = 'online_client';
+    document.getElementById('menu').style.display = 'none';
+    p1 = makePlayer({ x:220, y:GROUND, facing:1, color:'#1d1d1d', name:'P1', keys:{} });
+    p2 = makePlayer({ x:804, y:GROUND, facing:-1, color:'#5a1414', name:'P2', keys:{} });
+    drops = []; bullets = []; bombs = []; particles = []; popups = []; obstacles = [];
+    paused = false; running = true; gameOver = false;
+    n1.textContent = p1.name; n2.textContent = p2.name;
+    updateHud(); updateScore();
+  }
+}
+function netClientTick() {
+  if (!net || net.role !== 'client' || !net.conn || !net.conn.open) return;
+  const k = {
+    left: !!(keys['KeyA'] || keys['ArrowLeft']),
+    right: !!(keys['KeyD'] || keys['ArrowRight']),
+    up: !!(keys['KeyW'] || keys['ArrowUp']),
+    down: !!(keys['KeyS'] || keys['ArrowDown']),
+    attack: !!(keys['KeyF'] || keys['Slash']),
+    grenade: !!(keys['KeyG'] || keys['Period']),
+  };
+  try { net.conn.send({ t:'input', keys: k }); } catch(e) {}
+}
+let snapTick = 0;
+function netHostTick() {
+  if (!net || net.role !== 'host' || net.conns.length === 0) return;
+  snapTick++;
+  if (snapTick % 2 !== 0) return;
+  hostBroadcast({ t:'snap', s: serializeState() });
+}
+function serializeState() {
+  const ser = (p) => p ? ({
+    x:p.x, y:p.y, vx:p.vx, vy:p.vy, facing:p.facing,
+    hp:p.hp, maxHp:p.maxHp, weapon:p.weapon, ammo:p.ammo,
+    attacking:p.attacking, attackHit:p.attackHit, blocking:p.blocking, stun:p.stun,
+    onGround:p.onGround, grenades:p.grenades,
+    berserkT:p.berserkT, speedT:p.speedT, shield:p.shield,
+    iframes:p.iframes, dashTrail:p.dashTrail, muzzleFlash:p.muzzleFlash,
+    pickupCd:p.pickupCd, attackCooldown:p.attackCooldown,
+    color:p.color, name:p.name,
+  }) : null;
+  return {
+    p1: ser(p1), p2: ser(p2),
+    drops: drops.map(d => ({ x:d.x, y:d.y, kind:d.kind, landed:!!d.landed, bob:d.bob||0, vy:d.vy||0 })),
+    bullets: bullets.map(b => ({ x:b.x, y:b.y, vx:b.vx, vy:b.vy, color:b.color, size:b.size, explosive:!!b.explosive })),
+    bombs: bombs.map(b => ({ x:b.x, y:b.y, rot:b.rot||0, fuse:b.fuse, airstrike:!!b.airstrike })),
+    obstacles: obstacles.map(o => ({ x:o.x, y:o.y, w:o.w, h:o.h, kind:o.kind, mat:o.mat, hp:o.hp, maxHp:o.maxHp, dead:!!o.dead, shake:o.shake||0 })),
+    particles: particles.slice(-60).map(p => ({ x:p.x, y:p.y, vx:p.vx, vy:p.vy, life:p.life, color:p.color })),
+    popups: popups.slice(-20).map(p => ({ x:p.x, y:p.y, vx:p.vx, vy:p.vy, life:p.life, text:p.text, color:p.color })),
+    airstrikeMarker, theme: arenaTheme, gameOver, slowmoFrames,
+    p1Wins, p2Wins, hitFlash, shake,
+  };
+}
+function applySnapshot(s) {
+  if (!s) return;
+  arenaTheme = s.theme || arenaTheme;
+  if (s.p1 && p1) Object.assign(p1, s.p1);
+  if (s.p2 && p2) Object.assign(p2, s.p2);
+  drops = (s.drops||[]).map(d => ({...d, dead:false}));
+  bullets = (s.bullets||[]).map(b => ({...b}));
+  bombs = (s.bombs||[]).map(b => ({...b}));
+  obstacles = (s.obstacles||[]).map(o => ({...o}));
+  particles = (s.particles||[]).map(p => ({...p}));
+  popups = (s.popups||[]).map(p => ({...p}));
+  airstrikeMarker = s.airstrikeMarker;
+  gameOver = !!s.gameOver; slowmoFrames = s.slowmoFrames || 0;
+  p1Wins = s.p1Wins||0; p2Wins = s.p2Wins||0;
+  hitFlash = Math.max(hitFlash, s.hitFlash || 0);
+  shake = Math.max(shake, s.shake || 0);
+  updateHud(); updateScore();
+}
+
+document.getElementById('onlineBtn').addEventListener('click', showOnlineMenu);
+document.getElementById('backOnlineBtn').addEventListener('click', () => {
+  document.getElementById('onlineMenu').classList.remove('on');
+  document.getElementById('menu').style.display = 'flex';
+});
+document.getElementById('hostBtn').addEventListener('click', hostRoom);
+document.getElementById('joinBtn').addEventListener('click', joinRoom);
+document.getElementById('leaveLobbyBtn').addEventListener('click', leaveLobby);
+document.getElementById('startMatchBtn').addEventListener('click', startOnlineMatch);
+document.getElementById('chatInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendChat(); } });
+document.getElementById('roomCode').addEventListener('click', () => {
+  const code = document.getElementById('roomCode').textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(code).catch(()=>{});
+});
 
 const GRAV = 0.7, MOVE = 4.2, JUMP = 14;
 
@@ -335,6 +722,10 @@ function updateHud() {
 }
 
 function getInput(p, opp) {
+  if (mode === 'online_host' && p === p2) {
+    const r = (net && net.remoteInput) || {};
+    return { left:!!r.left, right:!!r.right, up:!!r.up, down:!!r.down, attack:!!r.attack, grenade:!!r.grenade };
+  }
   if (p.ai) return aiInput(p, opp);
   return {
     left: !!keys[p.keys.left], right: !!keys[p.keys.right],
@@ -879,10 +1270,14 @@ function finalizeRound(winner) {
   const matchWin = (p1Wins >= 2) || (p2Wins >= 2);
   if (matchWin) {
     matchOver = true; running = false;
-    endText.textContent = (p1Wins>=2 ? p1.name : p2.name) + ' выигрывает матч! ' + p1Wins + ' — ' + p2Wins;
+    const text = (p1Wins>=2 ? p1.name : p2.name) + ' выигрывает матч! ' + p1Wins + ' — ' + p2Wins;
+    endText.textContent = text;
     endScreen.style.display = 'flex';
+    if (mode === 'online_host' && net) hostBroadcast({ t:'matchEnd', text });
   } else {
-    showRoundBanner((winner === p1 ? p1.name : p2.name) + ' выигрывает раунд!');
+    const text = (winner === p1 ? p1.name : p2.name) + ' выигрывает раунд!';
+    showRoundBanner(text);
+    if (mode === 'online_host' && net) hostBroadcast({ t:'banner', text });
     setTimeout(() => { if (!matchOver) startRound(); }, 1500);
   }
 }
@@ -1400,23 +1795,31 @@ function drawWeaponInHand(hx,hy,f,ang,kind) {
 
 function loop() {
   if (running && !paused) {
-    let runPhysics = true;
-    if (gameOver && slowmoFrames > 0) {
-      slowmoStep = (slowmoStep + 1) % 3;
-      runPhysics = (slowmoStep === 0);
-      slowmoFrames--;
-    }
-    if (runPhysics) {
-      if (!gameOver) {
-        update(p1, p2);
-        if (running) update(p2, p1);
+    if (mode === 'online_client') {
+      netClientTick();
+      // particles age locally for smoothness between snapshots
+      for (const pt of particles) { pt.x+=pt.vx||0; pt.y+=pt.vy||0; pt.life--; }
+      for (const pp of popups) { pp.x+=pp.vx||0; pp.y+=pp.vy||0; pp.life--; }
+    } else {
+      let runPhysics = true;
+      if (gameOver && slowmoFrames > 0) {
+        slowmoStep = (slowmoStep + 1) % 3;
+        runPhysics = (slowmoStep === 0);
+        slowmoFrames--;
       }
-      updateBullets();
-      updateBombs();
-      updateAirstrike();
-      updateDrops();
-      updateParticles();
-      updatePopups();
+      if (runPhysics) {
+        if (!gameOver) {
+          update(p1, p2);
+          if (running) update(p2, p1);
+        }
+        updateBullets();
+        updateBombs();
+        updateAirstrike();
+        updateDrops();
+        updateParticles();
+        updatePopups();
+      }
+      if (mode === 'online_host') netHostTick();
     }
   }
   ctx.save();
